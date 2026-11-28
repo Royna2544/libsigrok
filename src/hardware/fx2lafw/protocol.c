@@ -76,16 +76,15 @@ static int command_get_revid_version(struct sr_dev_inst *sdi, uint8_t *revid)
 	return SR_OK;
 }
 
-static int command_start_acquisition(const struct sr_dev_inst *sdi)
+static int prepare_start_command(const struct sr_dev_inst *sdi,
+		struct cmd_start_acquisition *start_cmd)
 {
 	struct dev_context *devc;
-	struct sr_usb_dev_inst *usb;
 	uint64_t samplerate;
 	struct cmd_start_acquisition cmd;
-	int delay, ret;
+	int delay;
 
 	devc = sdi->priv;
-	usb = sdi->conn;
 	samplerate = devc->cur_samplerate;
 
 	/* Compute the sample rate. */
@@ -125,6 +124,22 @@ static int command_start_acquisition(const struct sr_dev_inst *sdi)
 		CMD_START_FLAGS_SAMPLE_8BIT;
 	/* Enable CTL2 clock. */
 	cmd.flags |= (g_slist_length(devc->enabled_analog_channels) > 0) ? CMD_START_FLAGS_CLK_CTL2 : 0;
+
+	*start_cmd = cmd;
+
+	return SR_OK;
+}
+
+static int command_start_acquisition(const struct sr_dev_inst *sdi)
+{
+	struct sr_usb_dev_inst *usb;
+	struct cmd_start_acquisition cmd;
+	int ret;
+
+	usb = sdi->conn;
+
+	if ((ret = prepare_start_command(sdi, &cmd)) != SR_OK)
+		return ret;
 
 	/* Send the control message. */
 	ret = libusb_control_transfer(usb->devhdl, LIBUSB_REQUEST_TYPE_VENDOR |
@@ -314,6 +329,7 @@ static void finish_acquisition(struct sr_dev_inst *sdi)
 
 	devc->num_transfers = 0;
 	g_free(devc->transfers);
+	devc->transfers = NULL;
 
 	/* Free the deinterlace buffers if we had them. */
 	if (g_slist_length(devc->enabled_analog_channels) > 0) {
@@ -838,11 +854,59 @@ static int start_transfers(const struct sr_dev_inst *sdi)
 	return SR_OK;
 }
 
+/*
+ * Wait for the transfers of an acquisition that failed to start to be
+ * cancelled. Their callbacks would otherwise run during a later
+ * acquisition. The last one ends the acquisition and removes the USB
+ * event source.
+ */
+static void reap_transfers(const struct sr_dev_inst *sdi)
+{
+	struct dev_context *devc;
+	struct drv_context *drvc;
+	struct timeval tv;
+	int tries;
+
+	devc = sdi->priv;
+	drvc = sdi->driver->context;
+
+	fx2lafw_abort_acquisition(devc);
+
+	for (tries = 0; devc->submitted_transfers > 0 && tries < 50; tries++) {
+		tv.tv_sec = 0;
+		tv.tv_usec = 100 * 1000;
+		libusb_handle_events_timeout(drvc->sr_ctx->libusb_ctx, &tv);
+	}
+
+	if (devc->submitted_transfers > 0) {
+		sr_err("%d USB transfers were not cancelled.",
+		       devc->submitted_transfers);
+		return;
+	}
+
+	/* No transfer was submitted, so none ended the acquisition. */
+	if (devc->transfers) {
+		usb_source_remove(sdi->session, devc->ctx);
+		devc->num_transfers = 0;
+		g_free(devc->transfers);
+		devc->transfers = NULL;
+		if (g_slist_length(devc->enabled_analog_channels) > 0) {
+			g_free(devc->logic_buffer);
+			g_free(devc->analog_buffer);
+		}
+		if (devc->stl) {
+			soft_trigger_logic_free(devc->stl);
+			devc->stl = NULL;
+		}
+	}
+}
+
 SR_PRIV int fx2lafw_start_acquisition(const struct sr_dev_inst *sdi)
 {
 	struct sr_dev_driver *di;
 	struct drv_context *drvc;
 	struct dev_context *devc;
+	struct cmd_start_acquisition cmd;
 	int timeout, ret;
 	size_t size;
 
@@ -861,6 +925,10 @@ SR_PRIV int fx2lafw_start_acquisition(const struct sr_dev_inst *sdi)
 		return SR_ERR;
 	}
 
+	/* Check the settings before any resources are allocated. */
+	if ((ret = prepare_start_command(sdi, &cmd)) != SR_OK)
+		return ret;
+
 	timeout = get_timeout(devc);
 	usb_source_add(sdi->session, devc->ctx, timeout, receive_data,
 		(void *)sdi);
@@ -875,10 +943,11 @@ SR_PRIV int fx2lafw_start_acquisition(const struct sr_dev_inst *sdi)
 	}
 	if ((ret = start_transfers(sdi)) != SR_OK) {
 		sr_err("Failed to start USB transfers.");
+		reap_transfers(sdi);
 		return ret;
 	}
 	if ((ret = command_start_acquisition(sdi)) != SR_OK) {
-		fx2lafw_abort_acquisition(devc);
+		reap_transfers(sdi);
 		return ret;
 	}
 
