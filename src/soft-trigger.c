@@ -41,6 +41,61 @@ SR_PRIV int logic_channel_unitsize(GSList *channels)
 	return (number + 7) / 8;
 }
 
+/*
+ * Compile the trigger stages into bit masks. Returns FALSE when a stage
+ * has no matches (client error) or a match cannot be expressed as masks.
+ */
+static gboolean compile_stage_masks(struct soft_trigger_logic *stl)
+{
+	struct sr_trigger_stage *stage;
+	struct sr_trigger_match *match;
+	struct soft_trigger_stage_masks *m;
+	GSList *l, *ml;
+	uint64_t bit;
+	int i;
+
+	stl->num_stages = g_slist_length(stl->trigger->stages);
+	stl->stage_masks = g_malloc0_n(stl->num_stages, sizeof(*stl->stage_masks));
+
+	for (l = stl->trigger->stages, i = 0; l; l = l->next, i++) {
+		stage = l->data;
+		if (!stage->matches)
+			return FALSE;
+		m = &stl->stage_masks[i];
+		for (ml = stage->matches; ml; ml = ml->next) {
+			match = ml->data;
+			if (!match->channel->enabled)
+				/* Ignore disabled channels with a trigger. */
+				continue;
+			if (match->channel->index < 0 ||
+					match->channel->index >= stl->unitsize * 8)
+				return FALSE;
+			bit = UINT64_C(1) << match->channel->index;
+			switch (match->match) {
+			case SR_TRIGGER_ZERO:
+				m->zero |= bit;
+				break;
+			case SR_TRIGGER_ONE:
+				m->one |= bit;
+				break;
+			case SR_TRIGGER_RISING:
+				m->rising |= bit;
+				break;
+			case SR_TRIGGER_FALLING:
+				m->falling |= bit;
+				break;
+			case SR_TRIGGER_EDGE:
+				m->edge |= bit;
+				break;
+			default:
+				return FALSE;
+			}
+		}
+	}
+
+	return TRUE;
+}
+
 SR_PRIV struct soft_trigger_logic *soft_trigger_logic_new(
 		const struct sr_dev_inst *sdi, struct sr_trigger *trigger,
 		int pre_trigger_samples)
@@ -70,11 +125,20 @@ SR_PRIV struct soft_trigger_logic *soft_trigger_logic_new(
 		return NULL;
 	}
 
+	if (stl->unitsize <= (int)sizeof(uint64_t) &&
+			!compile_stage_masks(stl)) {
+		/* Fall back to the generic per-match path. */
+		g_free(stl->stage_masks);
+		stl->stage_masks = NULL;
+		stl->num_stages = 0;
+	}
+
 	return stl;
 }
 
 SR_PRIV void soft_trigger_logic_free(struct soft_trigger_logic *stl)
 {
+	g_free(stl->stage_masks);
 	g_free(stl->pre_trigger_buffer);
 	g_free(stl->prev_sample);
 	g_free(stl);
@@ -170,6 +234,106 @@ static gboolean logic_check_match(struct soft_trigger_logic *stl,
 	return result;
 }
 
+static inline uint64_t load_sample(const uint8_t *p, int unitsize)
+{
+	uint64_t v;
+	int i;
+
+	switch (unitsize) {
+	case 1:
+		return p[0];
+	case 2:
+		return RL16(p);
+	case 4:
+		return RL32(p);
+	default:
+		v = 0;
+		for (i = 0; i < unitsize; i++)
+			v |= (uint64_t)p[i] << (8 * i);
+		return v;
+	}
+}
+
+static inline gboolean stage_masks_match(const struct soft_trigger_stage_masks *m,
+		uint64_t cur, uint64_t prev, gboolean have_prev)
+{
+	if ((cur & m->one) != m->one || (cur & m->zero) != 0)
+		return FALSE;
+	if (!(m->rising | m->falling | m->edge))
+		return TRUE;
+	if (!have_prev)
+		/* First sample, don't have enough for an edge match yet. */
+		return FALSE;
+
+	return (~prev & cur & m->rising) == m->rising &&
+		(prev & ~cur & m->falling) == m->falling &&
+		((prev ^ cur) & m->edge) == m->edge;
+}
+
+static int soft_trigger_logic_check_masks(struct soft_trigger_logic *stl,
+		uint8_t *buf, int len, int *pre_trigger_samples)
+{
+	const int unitsize = stl->unitsize;
+	uint64_t cur, prev, prev_buf;
+	gboolean have_prev, have_prev_buf;
+	int offset, i;
+
+	offset = -1;
+	/* Last sample of the previous buffer, if any. */
+	have_prev_buf = stl->count > 0;
+	prev_buf = load_sample(stl->prev_sample, unitsize);
+	have_prev = have_prev_buf;
+	prev = prev_buf;
+
+	for (i = 0; i < len; i += unitsize) {
+		cur = load_sample(buf + i, unitsize);
+		if (stage_masks_match(&stl->stage_masks[stl->cur_stage],
+				cur, prev, have_prev)) {
+			if (stl->cur_stage + 1 < stl->num_stages) {
+				/* Advance to next stage. */
+				stl->cur_stage++;
+			} else {
+				/* Matched on last stage, send pre-trigger data. */
+				pre_trigger_append(stl, buf, i);
+				pre_trigger_send(stl, pre_trigger_samples);
+
+				/* Fire trigger. */
+				offset = i / unitsize;
+
+				std_session_send_df_trigger(stl->sdi);
+				memcpy(stl->prev_sample, buf + i, unitsize);
+				stl->count++;
+				return offset;
+			}
+		} else if (stl->cur_stage > 0) {
+			/*
+			 * Go back to stage 0 at the sample after the one that
+			 * matched stage 0, see soft_trigger_logic_check().
+			 */
+			i -= stl->cur_stage * unitsize;
+			if (i < -unitsize)
+				i = -unitsize; /* Went back past this buffer. */
+			stl->cur_stage = 0;
+			if (i < 0) {
+				prev = prev_buf;
+				have_prev = have_prev_buf;
+				continue;
+			}
+			cur = load_sample(buf + i, unitsize);
+		}
+		prev = cur;
+		have_prev = TRUE;
+	}
+
+	if (len >= unitsize) {
+		memcpy(stl->prev_sample, buf + len - unitsize, unitsize);
+		stl->count++;
+	}
+	pre_trigger_append(stl, buf, len);
+
+	return offset;
+}
+
 /* Returns the offset (in samples) within buf of where the trigger
  * occurred, or -1 if not triggered. */
 SR_PRIV int soft_trigger_logic_check(struct soft_trigger_logic *stl,
@@ -181,6 +345,10 @@ SR_PRIV int soft_trigger_logic_check(struct soft_trigger_logic *stl,
 	int offset;
 	int i;
 	gboolean match_found;
+
+	if (stl->stage_masks)
+		return soft_trigger_logic_check_masks(stl, buf, len,
+			pre_trigger_samples);
 
 	offset = -1;
 	for (i = 0; i < len; i += stl->unitsize) {

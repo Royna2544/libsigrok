@@ -2012,6 +2012,14 @@ SR_PRIV void sr_hexdump_free(GString *s);
 
 /*--- soft-trigger.c --------------------------------------------------------*/
 
+struct soft_trigger_stage_masks {
+	uint64_t zero;
+	uint64_t one;
+	uint64_t rising;
+	uint64_t falling;
+	uint64_t edge;
+};
+
 struct soft_trigger_logic {
 	const struct sr_dev_inst *sdi;
 	const struct sr_trigger *trigger;
@@ -2023,6 +2031,9 @@ struct soft_trigger_logic {
 	uint8_t *pre_trigger_head;
 	int pre_trigger_size;
 	int pre_trigger_fill;
+	/* Per-stage match masks, used when unitsize <= 8. */
+	struct soft_trigger_stage_masks *stage_masks;
+	int num_stages;
 };
 
 SR_PRIV int logic_channel_unitsize(GSList *channels);
