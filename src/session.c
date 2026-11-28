@@ -635,23 +635,28 @@ static int set_main_context(struct sr_session *session)
  */
 static int unset_main_context(struct sr_session *session)
 {
-	int ret;
+	GMainContext *main_context;
 
 	g_mutex_lock(&session->main_mutex);
+	main_context = session->main_context;
+	session->main_context = NULL;
+	g_mutex_unlock(&session->main_mutex);
 
-	if (session->main_context) {
-		g_main_context_unref(session->main_context);
-		session->main_context = NULL;
-		ret = SR_OK;
-	} else {
+	if (!main_context) {
 		/* May happen if the set/unset calls are not matched.
 		 */
 		sr_err("No main context to unset.");
-		ret = SR_ERR;
+		return SR_ERR;
 	}
-	g_mutex_unlock(&session->main_mutex);
 
-	return ret;
+	/*
+	 * Release the reference without holding main_mutex. If this is the
+	 * last reference, the remaining event sources are finalized, and
+	 * their destroy notifications take main_mutex themselves.
+	 */
+	g_main_context_unref(main_context);
+
+	return SR_OK;
 }
 
 static unsigned int session_source_attach(struct sr_session *session,
@@ -1471,6 +1476,10 @@ SR_PRIV int sr_session_source_destroyed(struct sr_session *session,
 	g_hash_table_remove(session->event_sources, key);
 
 	if (g_hash_table_size(session->event_sources) > 0)
+		return SR_OK;
+
+	/* Nothing to check if the session is not running (anymore). */
+	if (!session->running)
 		return SR_OK;
 
 	/* If no event sources are left, consider the acquisition finished.
