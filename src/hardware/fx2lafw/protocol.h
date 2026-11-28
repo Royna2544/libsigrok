@@ -116,6 +116,9 @@ struct dev_context {
 	uint64_t sent_samples;
 	int submitted_transfers;
 	int empty_transfer_count;
+	enum libusb_transfer_status last_error_status;
+	gboolean rearm_pending;
+	unsigned int rearm_count;
 
 	unsigned int num_transfers;
 	struct libusb_transfer **transfers;

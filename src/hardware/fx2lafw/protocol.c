@@ -268,6 +268,28 @@ SR_PRIV struct dev_context *fx2lafw_dev_new(void)
 	return devc;
 }
 
+static const char *transfer_status_name(enum libusb_transfer_status status)
+{
+	switch (status) {
+	case LIBUSB_TRANSFER_COMPLETED:
+		return "completed";
+	case LIBUSB_TRANSFER_ERROR:
+		return "error";
+	case LIBUSB_TRANSFER_TIMED_OUT:
+		return "timed out";
+	case LIBUSB_TRANSFER_CANCELLED:
+		return "cancelled";
+	case LIBUSB_TRANSFER_STALL:
+		return "stall";
+	case LIBUSB_TRANSFER_NO_DEVICE:
+		return "no device";
+	case LIBUSB_TRANSFER_OVERFLOW:
+		return "overflow";
+	default:
+		return "unknown";
+	}
+}
+
 SR_PRIV void fx2lafw_abort_acquisition(struct dev_context *devc)
 {
 	int i;
@@ -433,7 +455,7 @@ static void LIBUSB_CALL receive_transfer(struct libusb_transfer *transfer)
 	}
 
 	sr_dbg("receive_transfer(): status %s received %d bytes.",
-		libusb_error_name(transfer->status), transfer->actual_length);
+		transfer_status_name(transfer->status), transfer->actual_length);
 
 	/* Save incoming transfer before reusing the transfer struct. */
 	unitsize = devc->sample_wide ? 2 : 1;
@@ -442,6 +464,7 @@ static void LIBUSB_CALL receive_transfer(struct libusb_transfer *transfer)
 
 	switch (transfer->status) {
 	case LIBUSB_TRANSFER_NO_DEVICE:
+		sr_err("Device disconnected during acquisition.");
 		fx2lafw_abort_acquisition(devc);
 		free_transfer(transfer);
 		return;
@@ -450,6 +473,7 @@ static void LIBUSB_CALL receive_transfer(struct libusb_transfer *transfer)
 		break;
 	default:
 		packet_has_error = TRUE;
+		devc->last_error_status = transfer->status;
 		break;
 	}
 
@@ -457,9 +481,30 @@ static void LIBUSB_CALL receive_transfer(struct libusb_transfer *transfer)
 		devc->empty_transfer_count++;
 		if (devc->empty_transfer_count > MAX_EMPTY_TRANSFERS) {
 			/*
-			 * The FX2 gave up. End the acquisition, the frontend
-			 * will work out that the samplecount is short.
+			 * The firmware ends its GPIF waveform when the EP2
+			 * FIFO is full, i.e. the host did not read the data
+			 * in time. Before the trigger fired nothing was sent
+			 * to the session yet, so restart sampling instead of
+			 * ending the acquisition.
 			 */
+			if (!devc->trigger_fired && devc->stl &&
+					!packet_has_error) {
+				devc->empty_transfer_count = 0;
+				devc->rearm_pending = TRUE;
+				resubmit_transfer(transfer);
+				return;
+			}
+			if (devc->last_error_status != LIBUSB_TRANSFER_COMPLETED)
+				sr_err("Acquisition ended: %d consecutive USB "
+				       "transfers failed, last status: %s.",
+				       devc->empty_transfer_count,
+				       transfer_status_name(devc->last_error_status));
+			else
+				sr_err("Acquisition ended: device stopped "
+				       "sending data after %" PRIu64 " samples "
+				       "(firmware FIFO overflow, the host did "
+				       "not read data fast enough).",
+				       devc->sent_samples);
 			fx2lafw_abort_acquisition(devc);
 			free_transfer(transfer);
 		} else {
@@ -468,6 +513,7 @@ static void LIBUSB_CALL receive_transfer(struct libusb_transfer *transfer)
 		return;
 	} else {
 		devc->empty_transfer_count = 0;
+		devc->last_error_status = LIBUSB_TRANSFER_COMPLETED;
 	}
 
 check_trigger:
@@ -612,18 +658,78 @@ static unsigned int get_timeout(struct dev_context *devc)
 	return timeout + timeout / 4; /* Leave a headroom of 25% percent. */
 }
 
+static int create_soft_trigger(const struct sr_dev_inst *sdi)
+{
+	struct dev_context *devc;
+	struct sr_trigger *trigger;
+	int pre_trigger_samples;
+
+	devc = sdi->priv;
+
+	if (!(trigger = sr_session_trigger_get(sdi->session)))
+		return SR_OK;
+
+	pre_trigger_samples = 0;
+	if (devc->limit_samples > 0)
+		pre_trigger_samples = (devc->capture_ratio * devc->limit_samples) / 100;
+	devc->stl = soft_trigger_logic_new(sdi, trigger, pre_trigger_samples);
+	if (!devc->stl)
+		return SR_ERR_MALLOC;
+
+	return SR_OK;
+}
+
+static void rearm_acquisition(const struct sr_dev_inst *sdi)
+{
+	struct dev_context *devc;
+	char *rate;
+
+	devc = sdi->priv;
+	devc->rearm_pending = FALSE;
+	devc->empty_transfer_count = 0;
+
+	soft_trigger_logic_free(devc->stl);
+	devc->stl = NULL;
+
+	if (create_soft_trigger(sdi) != SR_OK ||
+			command_start_acquisition(sdi) != SR_OK) {
+		sr_err("Acquisition ended: failed to restart sampling after "
+		       "the device stopped sending data.");
+		fx2lafw_abort_acquisition(devc);
+		return;
+	}
+
+	devc->rearm_count++;
+	rate = sr_samplerate_string(devc->cur_samplerate);
+	sr_warn("Device stopped sending data while waiting for the trigger "
+		"(firmware FIFO overflow at %s), sampling restarted (%u).",
+		rate, devc->rearm_count);
+	g_free(rate);
+}
+
 static int receive_data(int fd, int revents, void *cb_data)
 {
 	struct timeval tv;
+	const struct sr_dev_inst *sdi;
+	struct dev_context *devc;
 	struct drv_context *drvc;
 
 	(void)fd;
 	(void)revents;
 
-	drvc = (struct drv_context *)cb_data;
+	sdi = cb_data;
+	devc = sdi->priv;
+	drvc = sdi->driver->context;
 
 	tv.tv_sec = tv.tv_usec = 0;
 	libusb_handle_events_timeout(drvc->sr_ctx->libusb_ctx, &tv);
+
+	/*
+	 * Restart from here, outside of the libusb transfer callbacks,
+	 * where synchronous control transfers are allowed.
+	 */
+	if (devc->rearm_pending && !devc->acq_aborted)
+		rearm_acquisition(sdi);
 
 	return TRUE;
 }
@@ -632,7 +738,6 @@ static int start_transfers(const struct sr_dev_inst *sdi)
 {
 	struct dev_context *devc;
 	struct sr_usb_dev_inst *usb;
-	struct sr_trigger *trigger;
 	struct libusb_transfer *transfer;
 	unsigned int i, num_transfers;
 	int timeout, ret;
@@ -645,14 +750,14 @@ static int start_transfers(const struct sr_dev_inst *sdi)
 	devc->sent_samples = 0;
 	devc->acq_aborted = FALSE;
 	devc->empty_transfer_count = 0;
+	devc->last_error_status = LIBUSB_TRANSFER_COMPLETED;
+	devc->rearm_pending = FALSE;
+	devc->rearm_count = 0;
 
-	if ((trigger = sr_session_trigger_get(sdi->session))) {
-		int pre_trigger_samples = 0;
-		if (devc->limit_samples > 0)
-			pre_trigger_samples = (devc->capture_ratio * devc->limit_samples) / 100;
-		devc->stl = soft_trigger_logic_new(sdi, trigger, pre_trigger_samples);
-		if (!devc->stl)
-			return SR_ERR_MALLOC;
+	if ((ret = create_soft_trigger(sdi)) != SR_OK)
+		return ret;
+
+	if (devc->stl) {
 		devc->trigger_fired = FALSE;
 	} else {
 		std_session_send_df_frame_begin(sdi);
@@ -733,7 +838,8 @@ SR_PRIV int fx2lafw_start_acquisition(const struct sr_dev_inst *sdi)
 	}
 
 	timeout = get_timeout(devc);
-	usb_source_add(sdi->session, devc->ctx, timeout, receive_data, drvc);
+	usb_source_add(sdi->session, devc->ctx, timeout, receive_data,
+		(void *)sdi);
 
 	size = get_buffer_size(devc);
 	/* Prepare for analog sampling. */
@@ -743,7 +849,10 @@ SR_PRIV int fx2lafw_start_acquisition(const struct sr_dev_inst *sdi)
 		devc->analog_buffer = g_try_malloc(
 			sizeof(float) * size / 2);
 	}
-	start_transfers(sdi);
+	if ((ret = start_transfers(sdi)) != SR_OK) {
+		sr_err("Failed to start USB transfers.");
+		return ret;
+	}
 	if ((ret = command_start_acquisition(sdi)) != SR_OK) {
 		fx2lafw_abort_acquisition(devc);
 		return ret;
