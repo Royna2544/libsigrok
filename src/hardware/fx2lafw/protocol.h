@@ -38,6 +38,7 @@
 #define MAX_RENUM_DELAY_MS	3000
 #define NUM_SIMUL_TRANSFERS	32
 #define MAX_EMPTY_TRANSFERS	(NUM_SIMUL_TRANSFERS * 2)
+#define MAX_SHORT_CYCLES	3
 
 #define NUM_CHANNELS		16
 
@@ -119,6 +120,8 @@ struct dev_context {
 	enum libusb_transfer_status last_error_status;
 	gboolean rearm_pending;
 	unsigned int rearm_count;
+	uint64_t cycle_bytes;
+	unsigned int short_cycles;
 
 	unsigned int num_transfers;
 	struct libusb_transfer **transfers;

@@ -514,6 +514,7 @@ static void LIBUSB_CALL receive_transfer(struct libusb_transfer *transfer)
 	} else {
 		devc->empty_transfer_count = 0;
 		devc->last_error_status = LIBUSB_TRANSFER_COMPLETED;
+		devc->cycle_bytes += transfer->actual_length;
 	}
 
 check_trigger:
@@ -688,6 +689,27 @@ static void rearm_acquisition(const struct sr_dev_inst *sdi)
 	devc->rearm_pending = FALSE;
 	devc->empty_transfer_count = 0;
 
+	/*
+	 * If sampling keeps stopping before a single transfer could be
+	 * filled, the samplerate cannot be sustained and restarting will
+	 * not help.
+	 */
+	if (devc->cycle_bytes < get_buffer_size(devc))
+		devc->short_cycles++;
+	else
+		devc->short_cycles = 0;
+	if (devc->short_cycles >= MAX_SHORT_CYCLES) {
+		rate = sr_samplerate_string(devc->cur_samplerate);
+		sr_err("Acquisition ended: device stopped sending data within "
+		       "%" PRIu64 " bytes after each of the last %u starts "
+		       "(firmware FIFO overflow), %s cannot be sustained.",
+		       devc->cycle_bytes, devc->short_cycles, rate);
+		g_free(rate);
+		fx2lafw_abort_acquisition(devc);
+		return;
+	}
+	devc->cycle_bytes = 0;
+
 	soft_trigger_logic_free(devc->stl);
 	devc->stl = NULL;
 
@@ -753,6 +775,8 @@ static int start_transfers(const struct sr_dev_inst *sdi)
 	devc->last_error_status = LIBUSB_TRANSFER_COMPLETED;
 	devc->rearm_pending = FALSE;
 	devc->rearm_count = 0;
+	devc->cycle_bytes = 0;
+	devc->short_cycles = 0;
 
 	if ((ret = create_soft_trigger(sdi)) != SR_OK)
 		return ret;
