@@ -96,16 +96,21 @@ static gboolean compile_stage_masks(struct soft_trigger_logic *stl)
 	return TRUE;
 }
 
-SR_PRIV struct soft_trigger_logic *soft_trigger_logic_new(
+/*
+ * Like soft_trigger_logic_new(), for drivers whose sample width depends on
+ * the enabled channels: unitsize is the size in bytes of the samples that
+ * are passed to soft_trigger_logic_check() and sent to the session.
+ */
+SR_PRIV struct soft_trigger_logic *soft_trigger_logic_new_unitsize(
 		const struct sr_dev_inst *sdi, struct sr_trigger *trigger,
-		int pre_trigger_samples)
+		int pre_trigger_samples, int unitsize)
 {
 	struct soft_trigger_logic *stl;
 
 	stl = g_malloc0(sizeof(struct soft_trigger_logic));
 	stl->sdi = sdi;
 	stl->trigger = trigger;
-	stl->unitsize = logic_channel_unitsize(sdi->channels);
+	stl->unitsize = unitsize;
 	stl->prev_sample = g_malloc0(stl->unitsize);
 	stl->pre_trigger_size = stl->unitsize * pre_trigger_samples;
 	stl->pre_trigger_buffer = g_try_malloc(stl->pre_trigger_size);
@@ -134,6 +139,14 @@ SR_PRIV struct soft_trigger_logic *soft_trigger_logic_new(
 	}
 
 	return stl;
+}
+
+SR_PRIV struct soft_trigger_logic *soft_trigger_logic_new(
+		const struct sr_dev_inst *sdi, struct sr_trigger *trigger,
+		int pre_trigger_samples)
+{
+	return soft_trigger_logic_new_unitsize(sdi, trigger,
+		pre_trigger_samples, logic_channel_unitsize(sdi->channels));
 }
 
 SR_PRIV void soft_trigger_logic_free(struct soft_trigger_logic *stl)

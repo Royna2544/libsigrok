@@ -689,7 +689,13 @@ static int create_soft_trigger(const struct sr_dev_inst *sdi)
 	pre_trigger_samples = 0;
 	if (devc->limit_samples > 0)
 		pre_trigger_samples = (devc->capture_ratio * devc->limit_samples) / 100;
-	devc->stl = soft_trigger_logic_new(sdi, trigger, pre_trigger_samples);
+	/*
+	 * Samples are one byte wide unless a channel above D7 or an analog
+	 * channel is enabled (see configure_channels()), whatever the number
+	 * of channels the device has.
+	 */
+	devc->stl = soft_trigger_logic_new_unitsize(sdi, trigger,
+		pre_trigger_samples, devc->sample_wide ? 2 : 1);
 	if (!devc->stl)
 		return SR_ERR_MALLOC;
 
