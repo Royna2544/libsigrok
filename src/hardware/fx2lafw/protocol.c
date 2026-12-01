@@ -313,6 +313,11 @@ SR_PRIV void fx2lafw_setup_data_endpoint(const struct sr_dev_inst *sdi)
 	usb = sdi->conn;
 	if (libusb_endpoint_supports_raw_io(usb->devhdl, USB_EP_DATA) != 1)
 		return;
+	/* For comparing host behaviour with and without RAW_IO. */
+	if (g_getenv("SR_FX2LAFW_NO_RAW_IO")) {
+		sr_info("Not using RAW_IO (SR_FX2LAFW_NO_RAW_IO is set).");
+		return;
+	}
 
 	max = libusb_get_max_raw_io_transfer_size(usb->devhdl, USB_EP_DATA);
 	if (max < 512) {
