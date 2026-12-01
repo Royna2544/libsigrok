@@ -734,6 +734,26 @@ static int stop_check_later(struct sr_session *session)
 	return (source_id != 0) ? SR_OK : SR_ERR;
 }
 
+/*
+ * Remove a pending stop check. When the main context is released, the
+ * check could otherwise be finalized without running, leaving a stale
+ * stop_check_id that suppresses the stop checks of later runs.
+ */
+static void cancel_stop_check(struct sr_session *session)
+{
+	GSource *source;
+
+	g_mutex_lock(&session->main_mutex);
+	if (session->stop_check_id != 0 && session->main_context) {
+		source = g_main_context_find_source_by_id(
+			session->main_context, session->stop_check_id);
+		if (source)
+			g_source_destroy(source);
+	}
+	session->stop_check_id = 0;
+	g_mutex_unlock(&session->main_mutex);
+}
+
 /**
  * Start a session.
  *
@@ -842,6 +862,8 @@ SR_API int sr_session_start(struct sr_session *session)
 		 * sources... */
 		session->running = FALSE;
 
+		/* Event sources removed above may have scheduled one. */
+		cancel_stop_check(session);
 		unset_main_context(session);
 		return ret;
 	}
