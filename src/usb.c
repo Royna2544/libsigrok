@@ -50,7 +50,21 @@ struct usb_source {
 
 	struct libusb_context *usb_ctx;
 	GPtrArray *pollfds;
+
+	/*
+	 * Without pollable file descriptors (libusb on Windows), the source
+	 * wakes up every poll_us and has the driver handle libusb events.
+	 * 0 when libusb provides file descriptors.
+	 */
+	int64_t poll_us;
+	int64_t poll_due_us;
 };
+
+/*
+ * Polling interval without pollable libusb file descriptors. The drivers
+ * queue enough transfers for much longer than this.
+ */
+#define USB_POLL_INTERVAL_US 1000
 
 /** USB event source prepare() method.
  */
@@ -86,6 +100,12 @@ static gboolean usb_source_prepare(GSource *source, int *timeout)
 	else
 		remaining_ms = -1;
 
+	if (usource->poll_us > 0) {
+		const int poll_ms = (MAX(0, usource->poll_due_us - now_us) + 999) / 1000;
+		if (remaining_ms < 0 || poll_ms < remaining_ms)
+			remaining_ms = poll_ms;
+	}
+
 	*timeout = remaining_ms;
 
 	return (remaining_ms == 0);
@@ -107,6 +127,9 @@ static gboolean usb_source_check(GSource *source)
 		pollfd = g_ptr_array_index(usource->pollfds, i);
 		revents |= pollfd->revents;
 	}
+	if (usource->poll_us > 0 &&
+			usource->poll_due_us <= g_source_get_time(source))
+		return TRUE;
 	return (revents != 0 || (usource->due_us != INT64_MAX
 			&& usource->due_us <= g_source_get_time(source)));
 }
@@ -132,6 +155,13 @@ static gboolean usb_source_dispatch(GSource *source,
 	for (i = 0; i < usource->pollfds->len; i++) {
 		pollfd = g_ptr_array_index(usource->pollfds, i);
 		revents |= pollfd->revents;
+	}
+	if (usource->poll_us > 0) {
+		const int64_t now_us = g_source_get_time(source);
+		/* Like readable file descriptors: the driver handles events. */
+		if (usource->poll_due_us <= now_us)
+			revents |= G_IO_IN;
+		usource->poll_due_us = now_us + usource->poll_us;
 	}
 
 	if (!callback) {
@@ -261,11 +291,15 @@ static GSource *usb_source_new(struct sr_session *session,
 	struct usb_source *usource;
 	const struct libusb_pollfd **upollfds, **upfd;
 
-	upollfds = libusb_get_pollfds(usb_ctx);
-	if (!upollfds) {
-		sr_err("Failed to get libusb file descriptors.");
-		return NULL;
-	}
+	/*
+	 * Not available with libusb on Windows: poll instead.
+	 * SR_USB_FORCE_POLL=1 selects polling elsewhere too (for testing).
+	 */
+	upollfds = g_getenv("SR_USB_FORCE_POLL") ? NULL :
+		libusb_get_pollfds(usb_ctx);
+	if (!upollfds)
+		sr_dbg("No libusb file descriptors, polling every %d us.",
+			USB_POLL_INTERVAL_US);
 	source = g_source_new(&usb_source_funcs, sizeof(struct usb_source));
 	usource = (struct usb_source *)source;
 
@@ -281,6 +315,12 @@ static GSource *usb_source_new(struct sr_session *session,
 	usource->session = session;
 	usource->usb_ctx = usb_ctx;
 	usource->pollfds = g_ptr_array_new_full(8, &usb_source_free_pollfd);
+
+	if (!upollfds) {
+		usource->poll_us = USB_POLL_INTERVAL_US;
+		usource->poll_due_us = 0;
+		return source;
+	}
 
 	for (upfd = upollfds; *upfd != NULL; upfd++)
 		usb_pollfd_added((*upfd)->fd, (*upfd)->events, usource);
