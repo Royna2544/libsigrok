@@ -2071,7 +2071,6 @@ typedef int (*packet_valid_len_callback)(void *st,
 
 typedef GSList *(*sr_ser_list_append_t)(GSList *devs, const char *name,
 		const char *desc);
-typedef GSList *(*sr_ser_find_append_t)(GSList *devs, const char *name);
 
 SR_PRIV int serial_open(struct sr_serial_dev_inst *serial, int flags);
 SR_PRIV int serial_close(struct sr_serial_dev_inst *serial);
@@ -2106,7 +2105,6 @@ SR_PRIV int serial_source_add(struct sr_session *session,
 		sr_receive_data_callback cb, void *cb_data);
 SR_PRIV int serial_source_remove(struct sr_session *session,
 		struct sr_serial_dev_inst *serial);
-SR_PRIV GSList *sr_serial_find_usb(uint16_t vendor_id, uint16_t product_id);
 
 /** A USB serial port and its VID:PID, see sr_serial_list_usb(). */
 struct sr_serial_usb_port {
@@ -2150,8 +2148,6 @@ struct ser_lib_functions {
 	int (*setup_source_remove)(struct sr_session *session,
 			struct sr_serial_dev_inst *serial);
 	GSList *(*list)(GSList *list, sr_ser_list_append_t append);
-	GSList *(*find_usb)(GSList *list, sr_ser_find_append_t append,
-			uint16_t vendor_id, uint16_t product_id);
 	/* Appends a struct sr_serial_usb_port for each USB serial port. */
 	GSList *(*list_usb)(GSList *list);
 	int (*get_frame_format)(struct sr_serial_dev_inst *serial,

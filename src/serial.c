@@ -1097,14 +1097,6 @@ SR_API GSList *sr_serial_list(const struct sr_dev_driver *driver)
 	return tty_devs;
 }
 
-static GSList *append_port_find(GSList *devs, const char *name)
-{
-	if (!name || !*name)
-		return devs;
-
-	return g_slist_append(devs, g_strdup(name));
-}
-
 /** @private */
 SR_PRIV struct sr_serial_usb_port *sr_serial_usb_port_new(const char *name,
 		uint16_t vendor_id, uint16_t product_id)
@@ -1182,39 +1174,6 @@ SR_PRIV void sr_serial_list_usb_cache_free(struct sr_context *ctx)
 	ctx->serial_usb_ports = NULL;
 	ctx->serial_usb_valid = FALSE;
 	g_mutex_unlock(&ctx->serial_usb_mutex);
-}
-
-/**
- * Find USB serial devices via the USB vendor ID and product ID.
- *
- * @param[in] vendor_id Vendor ID of the USB device.
- * @param[in] product_id Product ID of the USB device.
- *
- * @return A GSList of strings containing the path of the serial device or
- *         NULL if no serial device is found. The returned list must be freed
- *         by the caller.
- *
- * @private
- */
-SR_PRIV GSList *sr_serial_find_usb(uint16_t vendor_id, uint16_t product_id)
-{
-	GSList *tty_devs;
-	GSList *(*find_func)(GSList *list, sr_ser_find_append_t append,
-			uint16_t vid, uint16_t pid);
-
-	tty_devs = NULL;
-	if (ser_lib_funcs_libsp && ser_lib_funcs_libsp->find_usb) {
-		find_func = ser_lib_funcs_libsp->find_usb;
-		tty_devs = find_func(tty_devs, append_port_find,
-			vendor_id, product_id);
-	}
-	if (ser_lib_funcs_hid && ser_lib_funcs_hid->find_usb) {
-		find_func = ser_lib_funcs_hid->find_usb;
-		tty_devs = find_func(tty_devs, append_port_find,
-			vendor_id, product_id);
-	}
-
-	return tty_devs;
 }
 
 /** @private */

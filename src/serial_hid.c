@@ -251,11 +251,10 @@ static GSList *ser_hid_hidapi_list(GSList *list, sr_ser_list_append_t append)
 }
 
 /*
- * Enumerate devices for the specified VID:PID pair. Invoke an "append"
- * callback with 'path' for found devices. Exclusively finds supported
- * chip types, skips unknown VID:PID pairs (even if caller specified).
+ * Enumerate all HID devices of supported chip types (one enumeration),
+ * as struct sr_serial_usb_port with their VID:PID. Skips unknown VID:PID
+ * pairs.
  */
-/* All HID devices of known chips, with their VID:PID (one enumeration). */
 static GSList *ser_hid_list_usb(GSList *list)
 {
 	const char *chip;
@@ -276,39 +275,6 @@ static GSList *ser_hid_list_usb(GSList *list)
 		list = g_slist_append(list, sr_serial_usb_port_new(name,
 			curdev->vendor_id, curdev->product_id));
 		g_free(name);
-	}
-	hid_free_enumeration(devs);
-
-	return list;
-}
-
-static GSList *ser_hid_hidapi_find_usb(GSList *list, sr_ser_find_append_t append,
-		uint16_t vendor_id, uint16_t product_id)
-{
-	const char *caller_chip;
-	const char *dev_chip;
-	struct hid_device_info *devs, *curdev;
-	const char *name;
-	char *path;
-
-	caller_chip = ser_hid_chip_find_name_vid_pid(vendor_id, product_id);
-
-	devs = hid_enumerate(vendor_id, product_id);
-	for (curdev = devs; curdev; curdev = curdev->next) {
-		dev_chip = caller_chip;
-		if (!dev_chip) {
-			dev_chip = ser_hid_chip_find_name_vid_pid(
-				curdev->vendor_id, curdev->product_id);
-		}
-		if (!dev_chip)
-			continue;
-		path = get_hidapi_path_copy(curdev->path);
-		if (!path)
-			continue;
-		name = g_strdup_printf("%s/%s/%s",
-			SER_HID_CONN_PREFIX, dev_chip, path);
-		g_free(path);
-		list = append(list, name);
 	}
 	hid_free_enumeration(devs);
 
@@ -876,39 +842,26 @@ static int check_serno(const char *path, const char *serno_want)
 	return strcmp(serno_got, serno_want) == 0;
 }
 
-static GSList *append_find(GSList *devs, const char *path)
-{
-	char *copy;
-
-	if (!path || !*path)
-		return devs;
-
-	copy = g_strdup(path);
-	devs = g_slist_append(devs, copy);
-
-	return devs;
-}
-
 static GSList *list_paths_for_vids_pids(const struct vid_pid_item *vid_pids)
 {
-	GSList *list;
+	GSList *ports, *l, *list;
+	const struct sr_serial_usb_port *port;
 	size_t idx;
-	uint16_t vid, pid;
 
+	ports = ser_hid_list_usb(NULL);
 	list = NULL;
-	for (idx = 0; /* EMPTY */; idx++) {
-		if (!vid_pids) {
-			vid = pid = 0;
-		} else if (!vid_pids[idx].vid) {
-			break;
-		} else {
-			vid = vid_pids[idx].vid;
-			pid = vid_pids[idx].pid;
+	for (idx = 0; !vid_pids || vid_pids[idx].vid; idx++) {
+		for (l = ports; l; l = l->next) {
+			port = l->data;
+			if (vid_pids && (port->vendor_id != vid_pids[idx].vid ||
+					port->product_id != vid_pids[idx].pid))
+				continue;
+			list = g_slist_append(list, g_strdup(port->name));
 		}
-		list = ser_hid_hidapi_find_usb(list, append_find, vid, pid);
 		if (!vid_pids)
 			break;
 	}
+	g_slist_free_full(ports, sr_serial_usb_port_free);
 
 	return list;
 }
@@ -1205,12 +1158,6 @@ static GSList *ser_hid_list(GSList *list, sr_ser_list_append_t append)
 	return ser_hid_hidapi_list(list, append);
 }
 
-static GSList *ser_hid_find_usb(GSList *list, sr_ser_find_append_t append,
-	uint16_t vendor_id, uint16_t product_id)
-{
-	return ser_hid_hidapi_find_usb(list, append, vendor_id, product_id);
-}
-
 static int ser_hid_flush(struct sr_serial_dev_inst *serial)
 {
 	if (!serial->hid_chip_funcs || !serial->hid_chip_funcs->flush)
@@ -1390,7 +1337,6 @@ static struct ser_lib_functions serlib_hid = {
 	.setup_source_add = ser_hid_setup_source_add,
 	.setup_source_remove = ser_hid_setup_source_remove,
 	.list = ser_hid_list,
-	.find_usb = ser_hid_find_usb,
 	.list_usb = ser_hid_list_usb,
 	.get_frame_format = NULL,
 };

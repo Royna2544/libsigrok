@@ -454,32 +454,6 @@ static GSList *sr_ser_libsp_list_usb(GSList *list)
 	return list;
 }
 
-static GSList *sr_ser_libsp_find_usb(GSList *list, sr_ser_find_append_t append,
-	uint16_t vendor_id, uint16_t product_id)
-{
-	struct sp_port **ports;
-	int i, vid, pid;
-
-	if (sp_list_ports(&ports) != SP_OK)
-		return list;
-
-	for (i = 0; ports[i]; i++) {
-		if (sp_get_port_transport(ports[i]) != SP_TRANSPORT_USB)
-			continue;
-		if (sp_get_port_usb_vid_pid(ports[i], &vid, &pid) != SP_OK)
-			continue;
-		if (vendor_id && vid != vendor_id)
-			continue;
-		if (product_id && pid != product_id)
-			continue;
-		list = append(list, sp_get_port_name(ports[i]));
-	}
-
-	sp_free_port_list(ports);
-
-	return list;
-}
-
 static int sr_ser_libsp_get_frame_format(struct sr_serial_dev_inst *serial,
 	int *baud, int *bits)
 {
@@ -551,7 +525,6 @@ static struct ser_lib_functions serlib_sp = {
 	.setup_source_add = sr_ser_libsp_source_add,
 	.setup_source_remove = sr_ser_libsp_source_remove,
 	.list = sr_ser_libsp_list,
-	.find_usb = sr_ser_libsp_find_usb,
 	.list_usb = sr_ser_libsp_list_usb,
 	.get_frame_format = sr_ser_libsp_get_frame_format,
 	.get_rx_avail = sr_ser_libsp_get_rx_avail,
