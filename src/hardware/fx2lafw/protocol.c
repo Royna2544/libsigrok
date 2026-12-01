@@ -154,6 +154,22 @@ static int command_start_acquisition(const struct sr_dev_inst *sdi)
 	return SR_OK;
 }
 
+static const char *usb_speed_name(int speed)
+{
+	switch (speed) {
+	case LIBUSB_SPEED_LOW:
+		return "Low Speed (1.5 Mbit/s)";
+	case LIBUSB_SPEED_FULL:
+		return "Full Speed (12 Mbit/s)";
+	case LIBUSB_SPEED_HIGH:
+		return "High Speed (480 Mbit/s)";
+	case LIBUSB_SPEED_SUPER:
+		return "SuperSpeed";
+	default:
+		return "speed unknown";
+	}
+}
+
 SR_PRIV int fx2lafw_dev_open(struct sr_dev_inst *sdi, struct sr_dev_driver *di)
 {
 	libusb_device **devlist;
@@ -246,10 +262,17 @@ SR_PRIV int fx2lafw_dev_open(struct sr_dev_inst *sdi, struct sr_dev_driver *di)
 			break;
 		}
 
+		devc->usb_speed = libusb_get_device_speed(devlist[i]);
 		sr_info("Opened device on %d.%d (logical) / %s (physical), "
-			"interface %d, firmware %d.%d.",
+			"interface %d, firmware %d.%d, %s.",
 			usb->bus, usb->address, connection_id,
-			USB_INTERFACE, vi.major, vi.minor);
+			USB_INTERFACE, vi.major, vi.minor,
+			usb_speed_name(devc->usb_speed));
+		if (devc->usb_speed != LIBUSB_SPEED_UNKNOWN &&
+				devc->usb_speed < LIBUSB_SPEED_HIGH)
+			sr_warn("Device is not connected at High Speed (USB "
+				"2.0, 480 Mbit/s): only about 1 MB/s can be "
+				"streamed. Check the cable and any hubs.");
 
 		sr_info("Detected REVID=%d, it's a Cypress CY7C68013%s.",
 			revid, (revid != 1) ? " (FX2)" : "A (FX2LP)");
@@ -262,6 +285,50 @@ SR_PRIV int fx2lafw_dev_open(struct sr_dev_inst *sdi, struct sr_dev_driver *di)
 	libusb_free_device_list(devlist, 1);
 
 	return ret;
+}
+
+/*
+ * Prepare the data endpoint after the interface was claimed.
+ *
+ * WinUSB queues read requests and passes them to the host controller one
+ * after another unless RAW_IO is set on the pipe. The FX2 FIFO holds less
+ * than 0.1 ms of data at 24 MB/s, so a gap between two requests ends the
+ * acquisition with a FIFO overflow. With RAW_IO all submitted transfers
+ * are pending in the host controller at once, as on other systems. RAW_IO
+ * transfers must be a multiple of the packet size (get_buffer_size() uses
+ * multiples of 512) and at most the size WinUSB reports.
+ */
+SR_PRIV void fx2lafw_setup_data_endpoint(const struct sr_dev_inst *sdi)
+{
+	struct dev_context *devc;
+#if defined(LIBUSB_API_VERSION) && (LIBUSB_API_VERSION >= 0x0100010C)
+	struct sr_usb_dev_inst *usb;
+	int ret, max;
+#endif
+
+	devc = sdi->priv;
+	devc->max_transfer_size = 0;
+
+#if defined(LIBUSB_API_VERSION) && (LIBUSB_API_VERSION >= 0x0100010C)
+	usb = sdi->conn;
+	if (libusb_endpoint_supports_raw_io(usb->devhdl, USB_EP_DATA) != 1)
+		return;
+
+	max = libusb_get_max_raw_io_transfer_size(usb->devhdl, USB_EP_DATA);
+	if (max < 512) {
+		sr_warn("Not using RAW_IO, maximum transfer size: %s.",
+			max < 0 ? libusb_error_name(max) : "too small");
+		return;
+	}
+	ret = libusb_endpoint_set_raw_io(usb->devhdl, USB_EP_DATA, 1);
+	if (ret != LIBUSB_SUCCESS) {
+		sr_warn("Failed to enable RAW_IO: %s.", libusb_error_name(ret));
+		return;
+	}
+	devc->max_transfer_size = max;
+	sr_info("Enabled RAW_IO on the data endpoint, maximum transfer "
+		"size %d bytes.", max);
+#endif
 }
 
 SR_PRIV struct dev_context *fx2lafw_dev_new(void)
@@ -519,8 +586,9 @@ static void LIBUSB_CALL receive_transfer(struct libusb_transfer *transfer)
 				sr_err("Acquisition ended: device stopped "
 				       "sending data after %" PRIu64 " samples "
 				       "(firmware FIFO overflow, the host did "
-				       "not read data fast enough).",
-				       devc->sent_samples);
+				       "not read data fast enough; USB link: "
+				       "%s).", devc->sent_samples,
+				       usb_speed_name(devc->usb_speed));
 			fx2lafw_abort_acquisition(devc);
 			free_transfer(transfer);
 		} else {
@@ -647,7 +715,10 @@ static size_t get_buffer_size(struct dev_context *devc)
 	 * a multiple of 512.
 	 */
 	s = 10 * to_bytes_per_ms(devc->cur_samplerate);
-	return (s + 511) & ~511;
+	s = (s + 511) & ~511;
+	if (devc->max_transfer_size && s > devc->max_transfer_size)
+		s = devc->max_transfer_size & ~511;
+	return s;
 }
 
 static unsigned int get_number_of_transfers(struct dev_context *devc)
@@ -830,7 +901,7 @@ static int start_transfers(const struct sr_dev_inst *sdi)
 		}
 		transfer = libusb_alloc_transfer(0);
 		libusb_fill_bulk_transfer(transfer, usb->devhdl,
-				2 | LIBUSB_ENDPOINT_IN, buf, size,
+				USB_EP_DATA, buf, size,
 				receive_transfer, (void *)sdi, timeout);
 		sr_info("submitting transfer: %d", i);
 		if ((ret = libusb_submit_transfer(transfer)) != 0) {

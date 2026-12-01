@@ -32,6 +32,7 @@
 #define LOG_PREFIX "fx2lafw"
 
 #define USB_INTERFACE		0
+#define USB_EP_DATA		(2 | LIBUSB_ENDPOINT_IN)
 #define USB_CONFIGURATION	1
 #define NUM_TRIGGER_STAGES	4
 
@@ -123,6 +124,11 @@ struct dev_context {
 	uint64_t cycle_bytes;
 	unsigned int short_cycles;
 
+	/* Link speed (enum libusb_speed) of the open device. */
+	int usb_speed;
+	/* Largest bulk transfer accepted (WinUSB RAW_IO), 0 if unlimited. */
+	size_t max_transfer_size;
+
 	unsigned int num_transfers;
 	struct libusb_transfer **transfers;
 	struct sr_context *ctx;
@@ -133,6 +139,7 @@ struct dev_context {
 };
 
 SR_PRIV int fx2lafw_dev_open(struct sr_dev_inst *sdi, struct sr_dev_driver *di);
+SR_PRIV void fx2lafw_setup_data_endpoint(const struct sr_dev_inst *sdi);
 SR_PRIV struct dev_context *fx2lafw_dev_new(void);
 SR_PRIV int fx2lafw_start_acquisition(const struct sr_dev_inst *sdi);
 SR_PRIV void fx2lafw_abort_acquisition(struct dev_context *devc);
