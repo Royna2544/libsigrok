@@ -205,9 +205,14 @@ static void pre_trigger_send(struct soft_trigger_logic *stl,
 	while (stl->pre_trigger_fill > 0) {
 		size_t size = MIN(stl->pre_trigger_buffer + stl->pre_trigger_size
 		                  - stl->pre_trigger_head, stl->pre_trigger_fill);
-		logic.length = size;
-		logic.data = stl->pre_trigger_head;
-		sr_session_send(stl->sdi, &packet);
+		if (stl->pre_trigger_send_cb) {
+			stl->pre_trigger_send_cb(stl->sdi,
+				stl->pre_trigger_head, size);
+		} else {
+			logic.length = size;
+			logic.data = stl->pre_trigger_head;
+			sr_session_send(stl->sdi, &packet);
+		}
 		stl->pre_trigger_head = stl->pre_trigger_buffer;
 		stl->pre_trigger_fill -= size;
 		if (pre_trigger_samples)

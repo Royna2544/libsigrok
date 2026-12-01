@@ -751,6 +751,28 @@ static unsigned int get_timeout(struct dev_context *devc)
 	return timeout + timeout / 4; /* Leave a headroom of 25% percent. */
 }
 
+/*
+ * Pre-trigger samples of MSO devices interleave logic and analog data:
+ * send them like the samples after the trigger, at most one transfer
+ * at a time (the size of the de-interleave buffers).
+ */
+static void mso_pre_trigger_send(const struct sr_dev_inst *sdi,
+		uint8_t *data, size_t length)
+{
+	struct dev_context *devc;
+	size_t size, chunk;
+
+	devc = sdi->priv;
+	size = get_buffer_size(devc);
+
+	while (length > 0) {
+		chunk = MIN(length, size);
+		mso_send_data_proc((struct sr_dev_inst *)sdi, data, chunk, 2);
+		data += chunk;
+		length -= chunk;
+	}
+}
+
 static int create_soft_trigger(const struct sr_dev_inst *sdi)
 {
 	struct dev_context *devc;
@@ -774,6 +796,8 @@ static int create_soft_trigger(const struct sr_dev_inst *sdi)
 		pre_trigger_samples, devc->sample_wide ? 2 : 1);
 	if (!devc->stl)
 		return SR_ERR_MALLOC;
+	if (g_slist_length(devc->enabled_analog_channels) > 0)
+		devc->stl->pre_trigger_send_cb = mso_pre_trigger_send;
 
 	return SR_OK;
 }

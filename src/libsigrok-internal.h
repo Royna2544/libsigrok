@@ -2038,6 +2038,12 @@ struct soft_trigger_logic {
 	/* Per-stage match masks, used when unitsize <= 8. */
 	struct soft_trigger_stage_masks *stage_masks;
 	int num_stages;
+	/*
+	 * Optional: sends the pre-trigger samples (length in bytes) instead
+	 * of plain logic packets, for samples that hold more than logic data.
+	 */
+	void (*pre_trigger_send_cb)(const struct sr_dev_inst *sdi,
+			uint8_t *data, size_t length);
 };
 
 SR_PRIV int logic_channel_unitsize(GSList *channels);
