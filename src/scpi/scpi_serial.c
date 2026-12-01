@@ -53,26 +53,28 @@ static const struct {
 
 static GSList *scpi_serial_scan(struct drv_context *drvc)
 {
-	GSList *l, *r, *resources = NULL;
+	GSList *ports, *r, *resources = NULL;
+	const struct sr_serial_usb_port *port;
 	gchar *res;
 	unsigned i;
 
-	(void)drvc;
-
+	/* One enumeration for all VID:PIDs (it is slow on Windows). */
+	ports = sr_serial_list_usb(drvc ? drvc->sr_ctx : NULL);
 	for (i = 0; i < ARRAY_SIZE(scpi_serial_usb_ids); i++) {
-		if (!(l = sr_serial_find_usb(scpi_serial_usb_ids[i].vendor_id,
-					scpi_serial_usb_ids[i].product_id)))
-			continue;
-		for (r = l; r; r = r->next) {
+		for (r = ports; r; r = r->next) {
+			port = r->data;
+			if (port->vendor_id != scpi_serial_usb_ids[i].vendor_id ||
+					port->product_id != scpi_serial_usb_ids[i].product_id)
+				continue;
 			if (scpi_serial_usb_ids[i].serialcomm)
-				res = g_strdup_printf("%s:%s", (char *) r->data,
+				res = g_strdup_printf("%s:%s", port->name,
 				                      scpi_serial_usb_ids[i].serialcomm);
 			else
-				res = g_strdup(r->data);
+				res = g_strdup(port->name);
 			resources = g_slist_append(resources, res);
 		}
-		g_slist_free_full(l, g_free);
 	}
+	g_slist_free_full(ports, sr_serial_usb_port_free);
 
 	return resources;
 }
@@ -84,7 +86,6 @@ static int scpi_serial_dev_inst_new(void *priv, struct drv_context *drvc,
 	unsigned i;
 	struct scpi_serial *sscpi = priv;
 
-	(void)drvc;
 	(void)params;
 
 	/* If no serial port option is specified on the command-line using the
@@ -93,15 +94,18 @@ static int scpi_serial_dev_inst_new(void *priv, struct drv_context *drvc,
 	 * order to avoid data corruption or even worse problems.
 	 */
 	if (!serialcomm) {
+		l = sr_serial_list_usb(drvc ? drvc->sr_ctx : NULL);
 		for (i = 0; i < ARRAY_SIZE(scpi_serial_usb_ids); i++) {
-			if (!(l = sr_serial_find_usb(scpi_serial_usb_ids[i].vendor_id,
-						scpi_serial_usb_ids[i].product_id)))
-				continue;
-			for (r = l; r; r = r->next)
-				if (!strcmp(resource, r->data) && scpi_serial_usb_ids[i].serialcomm)
+			for (r = l; r; r = r->next) {
+				const struct sr_serial_usb_port *port = r->data;
+				if (port->vendor_id == scpi_serial_usb_ids[i].vendor_id &&
+						port->product_id == scpi_serial_usb_ids[i].product_id &&
+						!strcmp(resource, port->name) &&
+						scpi_serial_usb_ids[i].serialcomm)
 					serialcomm = scpi_serial_usb_ids[i].serialcomm;
-			g_slist_free_full(l, g_free);
+			}
 		}
+		g_slist_free_full(l, sr_serial_usb_port_free);
 	}
 
 	sscpi->serial = sr_serial_dev_inst_new(resource, serialcomm);

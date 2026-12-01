@@ -574,6 +574,7 @@ SR_API int sr_init(struct sr_context **ctx)
 	}
 
 	context = g_malloc0(sizeof(struct sr_context));
+	g_mutex_init(&context->serial_usb_mutex);
 
 	sr_drivers_init(context);
 
@@ -675,6 +676,11 @@ SR_API int sr_exit(struct sr_context *ctx)
 #ifdef HAVE_LIBUSB_1_0
 	libusb_exit(ctx->libusb_ctx);
 #endif
+
+#ifdef HAVE_SERIAL_COMM
+	sr_serial_list_usb_cache_free(ctx);
+#endif
+	g_mutex_clear(&ctx->serial_usb_mutex);
 
 	g_free(sr_driver_list(ctx));
 	g_free(ctx);

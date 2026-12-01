@@ -1213,6 +1213,10 @@ struct sr_context {
 	sr_resource_close_callback resource_close_cb;
 	sr_resource_read_callback resource_read_cb;
 	void *resource_cb_data;
+	/* Recent sr_serial_list_usb() result, shared by consecutive scans. */
+	GMutex serial_usb_mutex;
+	GSList *serial_usb_ports;
+	int64_t serial_usb_time;
 };
 
 /** Input module metadata keys. */
@@ -2097,6 +2101,17 @@ SR_PRIV int serial_source_add(struct sr_session *session,
 SR_PRIV int serial_source_remove(struct sr_session *session,
 		struct sr_serial_dev_inst *serial);
 SR_PRIV GSList *sr_serial_find_usb(uint16_t vendor_id, uint16_t product_id);
+
+/** A USB serial port and its VID:PID, see sr_serial_list_usb(). */
+struct sr_serial_usb_port {
+	char *name;
+	uint16_t vendor_id, product_id;
+};
+SR_PRIV struct sr_serial_usb_port *sr_serial_usb_port_new(const char *name,
+		uint16_t vendor_id, uint16_t product_id);
+SR_PRIV void sr_serial_usb_port_free(void *port);
+SR_PRIV GSList *sr_serial_list_usb(struct sr_context *ctx);
+SR_PRIV void sr_serial_list_usb_cache_free(struct sr_context *ctx);
 SR_PRIV int serial_timeout(struct sr_serial_dev_inst *port, int num_bytes);
 
 SR_PRIV void sr_ser_discard_queued_data(struct sr_serial_dev_inst *serial);
@@ -2131,6 +2146,8 @@ struct ser_lib_functions {
 	GSList *(*list)(GSList *list, sr_ser_list_append_t append);
 	GSList *(*find_usb)(GSList *list, sr_ser_find_append_t append,
 			uint16_t vendor_id, uint16_t product_id);
+	/* Appends a struct sr_serial_usb_port for each USB serial port. */
+	GSList *(*list_usb)(GSList *list);
 	int (*get_frame_format)(struct sr_serial_dev_inst *serial,
 			int *baud, int *bits);
 	size_t (*get_rx_avail)(struct sr_serial_dev_inst *serial);

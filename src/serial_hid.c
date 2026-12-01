@@ -255,6 +255,33 @@ static GSList *ser_hid_hidapi_list(GSList *list, sr_ser_list_append_t append)
  * callback with 'path' for found devices. Exclusively finds supported
  * chip types, skips unknown VID:PID pairs (even if caller specified).
  */
+/* All HID devices of known chips, with their VID:PID (one enumeration). */
+static GSList *ser_hid_list_usb(GSList *list)
+{
+	const char *chip;
+	struct hid_device_info *devs, *curdev;
+	char *path, *name;
+
+	devs = hid_enumerate(0, 0);
+	for (curdev = devs; curdev; curdev = curdev->next) {
+		chip = ser_hid_chip_find_name_vid_pid(curdev->vendor_id,
+			curdev->product_id);
+		if (!chip)
+			continue;
+		path = get_hidapi_path_copy(curdev->path);
+		if (!path)
+			continue;
+		name = g_strdup_printf("%s/%s/%s", SER_HID_CONN_PREFIX, chip, path);
+		g_free(path);
+		list = g_slist_append(list, sr_serial_usb_port_new(name,
+			curdev->vendor_id, curdev->product_id));
+		g_free(name);
+	}
+	hid_free_enumeration(devs);
+
+	return list;
+}
+
 static GSList *ser_hid_hidapi_find_usb(GSList *list, sr_ser_find_append_t append,
 		uint16_t vendor_id, uint16_t product_id)
 {
@@ -1364,6 +1391,7 @@ static struct ser_lib_functions serlib_hid = {
 	.setup_source_remove = ser_hid_setup_source_remove,
 	.list = ser_hid_list,
 	.find_usb = ser_hid_find_usb,
+	.list_usb = ser_hid_list_usb,
 	.get_frame_format = NULL,
 };
 SR_PRIV struct ser_lib_functions *ser_lib_funcs_hid = &serlib_hid;
