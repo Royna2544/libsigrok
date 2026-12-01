@@ -875,6 +875,7 @@ static int start_transfers(const struct sr_dev_inst *sdi)
 	devc->rearm_count = 0;
 	devc->cycle_bytes = 0;
 	devc->short_cycles = 0;
+	devc->submitted_transfers = 0;
 
 	if ((ret = create_soft_trigger(sdi)) != SR_OK)
 		return ret;
@@ -889,7 +890,6 @@ static int start_transfers(const struct sr_dev_inst *sdi)
 	num_transfers = get_number_of_transfers(devc);
 
 	size = get_buffer_size(devc);
-	devc->submitted_transfers = 0;
 
 	devc->transfers = g_try_malloc0(sizeof(*devc->transfers) * num_transfers);
 	if (!devc->transfers) {
@@ -947,10 +947,14 @@ static void reap_transfers(const struct sr_dev_inst *sdi)
 	struct dev_context *devc;
 	struct drv_context *drvc;
 	struct timeval tv;
+	gboolean submitted;
 	int tries;
 
 	devc = sdi->priv;
 	drvc = sdi->driver->context;
+
+	/* Without submitted transfers, none ends the acquisition. */
+	submitted = devc->submitted_transfers > 0;
 
 	fx2lafw_abort_acquisition(devc);
 
@@ -966,8 +970,7 @@ static void reap_transfers(const struct sr_dev_inst *sdi)
 		return;
 	}
 
-	/* No transfer was submitted, so none ended the acquisition. */
-	if (devc->transfers) {
+	if (!submitted) {
 		usb_source_remove(sdi->session, devc->ctx);
 		devc->num_transfers = 0;
 		g_free(devc->transfers);
