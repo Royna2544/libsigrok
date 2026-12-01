@@ -380,14 +380,20 @@ static int dev_acquisition_handle(int fd, int revents, void *cb_data)
 {
 	struct sr_dev_inst *sdi = cb_data;
 	struct drv_context *drvc = sdi->driver->context;
+	struct dev_context *devc = sdi->priv;
 	struct timeval tv = ALL_ZERO;
 
 	(void)fd;
 
 	libusb_handle_events_timeout(drvc->sr_ctx->libusb_ctx, &tv);
 
-	/* Handle timeout */
-	if (!revents)
+	/*
+	 * Handle timeout. Without libusb file descriptors (Windows), the
+	 * timeout also expires while data comes in: only stop when no
+	 * transfer completed recently.
+	 */
+	if (!revents && g_get_monotonic_time() - devc->last_transfer_us >=
+			BUF_TIMEOUT * 1000 / 2)
 		sr_dev_acquisition_stop(sdi);
 
 	return TRUE;
@@ -409,6 +415,7 @@ static int dev_acquisition_start(const struct sr_dev_inst *sdi)
 	usb = sdi->conn;
 
 	devc->conv_buffer = g_malloc(CONV_BUFFER_SIZE);
+	devc->last_transfer_us = g_get_monotonic_time();
 
 	devc->num_transfers = BUF_COUNT;
 	devc->transfers = g_malloc0(sizeof(*devc->transfers) * BUF_COUNT);

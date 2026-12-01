@@ -54,7 +54,9 @@ struct usb_source {
 	/*
 	 * Without pollable file descriptors (libusb on Windows), the source
 	 * wakes up every poll_us and has the driver handle libusb events.
-	 * 0 when libusb provides file descriptors.
+	 * 0 when libusb provides file descriptors. The timeout then cannot
+	 * tell I/O from idle polling: it expires every timeout_us, also
+	 * while transfers complete.
 	 */
 	int64_t poll_us;
 	int64_t poll_due_us;
@@ -143,10 +145,11 @@ static gboolean usb_source_dispatch(GSource *source,
 	GPollFD *pollfd;
 	unsigned int revents;
 	unsigned int i;
-	gboolean keep;
+	gboolean keep, poll_tick;
 
 	usource = (struct usb_source *)source;
 	revents = 0;
+	poll_tick = FALSE;
 	/*
 	 * This is somewhat arbitrary, but drivers use revents to distinguish
 	 * actual I/O from timeouts. When we remove the user timeout from the
@@ -158,8 +161,15 @@ static gboolean usb_source_dispatch(GSource *source,
 	}
 	if (usource->poll_us > 0) {
 		const int64_t now_us = g_source_get_time(source);
-		/* Like readable file descriptors: the driver handles events. */
-		if (usource->poll_due_us <= now_us)
+		/*
+		 * A due timeout is reported as such (revents 0). Otherwise
+		 * the poll tick is like readable file descriptors: the
+		 * driver handles events. Poll ticks do not restart the
+		 * timeout, or it would never expire.
+		 */
+		poll_tick = usource->poll_due_us <= now_us &&
+			(usource->due_us == INT64_MAX || usource->due_us > now_us);
+		if (poll_tick)
 			revents |= G_IO_IN;
 		usource->poll_due_us = now_us + usource->poll_us;
 	}
@@ -170,7 +180,8 @@ static gboolean usb_source_dispatch(GSource *source,
 	}
 	keep = (*SR_RECEIVE_DATA_CALLBACK(callback))(-1, revents, user_data);
 
-	if (G_LIKELY(keep) && G_LIKELY(!g_source_is_destroyed(source))) {
+	if (G_LIKELY(keep) && G_LIKELY(!g_source_is_destroyed(source))
+			&& !poll_tick) {
 		if (usource->timeout_us >= 0)
 			usource->due_us = g_source_get_time(source)
 					+ usource->timeout_us;

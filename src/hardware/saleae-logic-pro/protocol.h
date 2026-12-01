@@ -51,6 +51,9 @@ struct dev_context {
 	uint8_t *conv_buffer;
 	unsigned int conv_size;
 	unsigned int batch_index;
+
+	/* Monotonic time of the last completed transfer. */
+	int64_t last_transfer_us;
 };
 
 SR_PRIV int saleae_logic_pro_init(const struct sr_dev_inst *sdi);
