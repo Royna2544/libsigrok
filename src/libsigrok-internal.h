@@ -1213,10 +1213,10 @@ struct sr_context {
 	sr_resource_close_callback resource_close_cb;
 	sr_resource_read_callback resource_read_cb;
 	void *resource_cb_data;
-	/* Recent sr_serial_list_usb() result, shared by consecutive scans. */
+	/* sr_serial_list_usb() result, reused within one driver scan. */
 	GMutex serial_usb_mutex;
 	GSList *serial_usb_ports;
-	int64_t serial_usb_time;
+	gboolean serial_usb_valid;
 };
 
 /** Input module metadata keys. */

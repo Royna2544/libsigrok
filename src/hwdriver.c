@@ -569,6 +569,9 @@ static int check_options(struct sr_dev_driver *driver, GSList *options,
 SR_API GSList *sr_driver_scan(struct sr_dev_driver *driver, GSList *options)
 {
 	GSList *l;
+#ifdef HAVE_SERIAL_COMM
+	struct sr_context *sr_ctx;
+#endif
 
 	if (!driver) {
 		sr_err("Invalid driver, can't scan for devices.");
@@ -585,7 +588,15 @@ SR_API GSList *sr_driver_scan(struct sr_dev_driver *driver, GSList *options)
 			return NULL;
 	}
 
+#ifdef HAVE_SERIAL_COMM
+	/* Enumerate USB serial ports afresh, once for this scan. */
+	sr_ctx = ((struct drv_context *)driver->context)->sr_ctx;
+	sr_serial_list_usb_cache_free(sr_ctx);
+#endif
 	l = driver->scan(driver, options);
+#ifdef HAVE_SERIAL_COMM
+	sr_serial_list_usb_cache_free(sr_ctx);
+#endif
 
 	sr_spew("Scan found %d devices (%s).", g_slist_length(l), driver->name);
 

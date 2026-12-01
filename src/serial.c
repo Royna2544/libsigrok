@@ -1137,43 +1137,36 @@ static void *usb_port_copy(const void *src, void *data)
 		port->product_id);
 }
 
-/*
- * How long consecutive scans (e.g. all drivers at start-up) reuse the list
- * of USB serial ports. Enumerating them is slow on Windows (~100 ms per
- * enumeration), and the SCPI drivers each look for several VID:PIDs.
- */
-#define USB_PORT_LIST_REUSE_US (2 * G_USEC_PER_SEC)
-
 /**
  * All USB serial ports (libserialport and HID) with their VID:PID, as a
  * list of struct sr_serial_usb_port; free with sr_serial_usb_port_free().
- * The ports are enumerated once per backend and reused for up to two
- * seconds by later calls.
+ * Enumerating them is slow on Windows (~100 ms per enumeration), so the
+ * ports are enumerated once per driver scan (see sr_driver_scan()) and
+ * reused by later calls within that scan.
  *
  * @private
  */
 SR_PRIV GSList *sr_serial_list_usb(struct sr_context *ctx)
 {
 	GSList *list;
-	int64_t now;
+	int64_t start;
 
 	if (!ctx)
 		return NULL;
 
 	g_mutex_lock(&ctx->serial_usb_mutex);
-	now = g_get_monotonic_time();
-	if (!ctx->serial_usb_time ||
-			now - ctx->serial_usb_time > USB_PORT_LIST_REUSE_US) {
-		g_slist_free_full(ctx->serial_usb_ports, sr_serial_usb_port_free);
+	if (!ctx->serial_usb_valid) {
+		start = g_get_monotonic_time();
 		list = NULL;
 		if (ser_lib_funcs_libsp && ser_lib_funcs_libsp->list_usb)
 			list = ser_lib_funcs_libsp->list_usb(list);
 		if (ser_lib_funcs_hid && ser_lib_funcs_hid->list_usb)
 			list = ser_lib_funcs_hid->list_usb(list);
 		ctx->serial_usb_ports = list;
-		ctx->serial_usb_time = g_get_monotonic_time();
+		ctx->serial_usb_valid = TRUE;
 		sr_dbg("Found %u USB serial ports in %" PRId64 " ms.",
-			g_slist_length(list), (ctx->serial_usb_time - now) / 1000);
+			g_slist_length(list),
+			(g_get_monotonic_time() - start) / 1000);
 	}
 	list = g_slist_copy_deep(ctx->serial_usb_ports, usb_port_copy, NULL);
 	g_mutex_unlock(&ctx->serial_usb_mutex);
@@ -1184,9 +1177,11 @@ SR_PRIV GSList *sr_serial_list_usb(struct sr_context *ctx)
 /** @private */
 SR_PRIV void sr_serial_list_usb_cache_free(struct sr_context *ctx)
 {
+	g_mutex_lock(&ctx->serial_usb_mutex);
 	g_slist_free_full(ctx->serial_usb_ports, sr_serial_usb_port_free);
 	ctx->serial_usb_ports = NULL;
-	ctx->serial_usb_time = 0;
+	ctx->serial_usb_valid = FALSE;
+	g_mutex_unlock(&ctx->serial_usb_mutex);
 }
 
 /**
