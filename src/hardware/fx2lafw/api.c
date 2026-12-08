@@ -582,34 +582,6 @@ static int config_set(uint32_t key, GVariant *data,
 	return SR_OK;
 }
 
-/*
- * With a channel above D7 or an analog channel enabled, samples are 16 bits
- * wide (see configure_channels()), which the FX2 cannot transfer above
- * MAX_16BIT_SAMPLE_RATE. Only list the rates the channel selection allows.
- */
-static int num_usable_samplerates(const struct sr_dev_inst *sdi,
-		const struct dev_context *devc)
-{
-	const GSList *l;
-	const struct sr_channel *ch;
-	gboolean wide = FALSE;
-	int p, n;
-
-	for (l = sdi->channels, p = 0; l; l = l->next, p++) {
-		ch = l->data;
-		if (!ch->enabled)
-			continue;
-		if (ch->type == SR_CHANNEL_ANALOG || p > 7)
-			wide = TRUE;
-	}
-	if (!wide)
-		return devc->num_samplerates;
-	for (n = 0; n < devc->num_samplerates; n++)
-		if (devc->samplerates[n] > MAX_16BIT_SAMPLE_RATE)
-			break;
-	return n;
-}
-
 static int config_list(uint32_t key, GVariant **data,
 	const struct sr_dev_inst *sdi, const struct sr_channel_group *cg)
 {
@@ -626,8 +598,7 @@ static int config_list(uint32_t key, GVariant **data,
 	case SR_CONF_SAMPLERATE:
 		if (!devc)
 			return SR_ERR_NA;
-		*data = std_gvar_samplerates(devc->samplerates,
-			num_usable_samplerates(sdi, devc));
+		*data = std_gvar_samplerates(devc->samplerates, devc->num_samplerates);
 		break;
 	case SR_CONF_TRIGGER_MATCH:
 		*data = std_gvar_array_i32(ARRAY_AND_SIZE(trigger_matches));
