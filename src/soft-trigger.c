@@ -149,6 +149,35 @@ SR_PRIV struct soft_trigger_logic *soft_trigger_logic_new(
 		pre_trigger_samples, logic_channel_unitsize(sdi->channels));
 }
 
+/*
+ * Only start matching once the pre-trigger window is full. Otherwise an
+ * edge trigger fires on the first edge after the start and the capture
+ * has less pre-trigger data than requested, often none.
+ */
+SR_PRIV void soft_trigger_logic_arm_when_full(struct soft_trigger_logic *stl)
+{
+	stl->arm_after_samples = stl->pre_trigger_size / stl->unitsize;
+	stl->samples_until_armed = stl->arm_after_samples;
+}
+
+/*
+ * Start over for a new frame: forget the pre-trigger data, the stage and
+ * the previous sample, so that the next trigger does not match on the
+ * previous frame's data.
+ */
+SR_PRIV void soft_trigger_logic_reset(struct soft_trigger_logic *stl)
+{
+	if (!stl)
+		return;
+
+	stl->cur_stage = 0;
+	stl->count = 0;
+	stl->pre_trigger_fill = 0;
+	stl->pre_trigger_head = stl->pre_trigger_buffer;
+	stl->samples_until_armed = stl->arm_after_samples;
+	memset(stl->prev_sample, 0, stl->unitsize);
+}
+
 SR_PRIV void soft_trigger_logic_free(struct soft_trigger_logic *stl)
 {
 	g_free(stl->stage_masks);
@@ -190,6 +219,7 @@ static void pre_trigger_send(struct soft_trigger_logic *stl,
 	struct sr_datafeed_packet packet;
 	struct sr_datafeed_logic logic;
 
+	memset(&packet, 0, sizeof(packet));
 	packet.type = SR_DF_LOGIC;
 	packet.payload = &logic;
 	logic.unitsize = stl->unitsize;
@@ -352,9 +382,43 @@ static int soft_trigger_logic_check_masks(struct soft_trigger_logic *stl,
 	return offset;
 }
 
+static int soft_trigger_logic_check_armed(struct soft_trigger_logic *stl,
+		uint8_t *buf, int len, int *pre_trigger_samples);
+
 /* Returns the offset (in samples) within buf of where the trigger
  * occurred, or -1 if not triggered. */
 SR_PRIV int soft_trigger_logic_check(struct soft_trigger_logic *stl,
+		uint8_t *buf, int len, int *pre_trigger_samples)
+{
+	uint64_t avail;
+	int fill, offset;
+
+	if (!stl->samples_until_armed)
+		return soft_trigger_logic_check_armed(stl, buf, len,
+			pre_trigger_samples);
+
+	/* Collect samples until the pre-trigger window is full. */
+	avail = len / stl->unitsize;
+	fill = (avail <= stl->samples_until_armed) ? len :
+		(int)(stl->samples_until_armed * stl->unitsize);
+	pre_trigger_append(stl, buf, fill);
+	stl->samples_until_armed -= fill / stl->unitsize;
+	if (fill >= stl->unitsize) {
+		/* The last collected sample is the reference for edges. */
+		memcpy(stl->prev_sample, buf + fill - stl->unitsize,
+			stl->unitsize);
+		stl->count = MAX(stl->count, 1);
+	}
+	if (fill >= len)
+		return -1;
+
+	offset = soft_trigger_logic_check_armed(stl, buf + fill, len - fill,
+		pre_trigger_samples);
+
+	return (offset >= 0) ? offset + fill / stl->unitsize : offset;
+}
+
+static int soft_trigger_logic_check_armed(struct soft_trigger_logic *stl,
 		uint8_t *buf, int len, int *pre_trigger_samples)
 {
 	struct sr_trigger_stage *stage;
