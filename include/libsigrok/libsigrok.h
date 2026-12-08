@@ -1156,6 +1156,69 @@ enum sr_configkey {
 	 */
 	SR_CONF_INVERTED,
 
+	/**
+	 * ADC sample width in bits.
+	 * @arg type: uint64_t
+	 * @arg get: get the width
+	 * @arg set: set the width
+	 * @arg list: widths the device supports
+	 */
+	SR_CONF_ADC_PRECISION,
+
+	/**
+	 * ADC input channel.
+	 * @arg type: uint64_t
+	 * @arg get: get the channel
+	 * @arg set: select the channel
+	 * @arg list: channels the device has
+	 */
+	SR_CONF_ADC_CHANNEL,
+
+	/**
+	 * Hardware (or firmware) version of the device.
+	 * @arg type: uint64_t
+	 * @arg get: get the version
+	 */
+	SR_CONF_HARDWARE_VERSION,
+
+	/**
+	 * USB version of the link the device is connected with.
+	 * @arg type: uint64_t
+	 * @arg get: e.g. 2 for USB 2.0, 3 for USB 3.x
+	 */
+	SR_CONF_USB_VERSION,
+
+	/**
+	 * Why the driver stopped the last acquisition on its own.
+	 * @arg type: uint64_t
+	 * @arg get: 0 if the driver did not stop it, a driver specific
+	 *           reason otherwise
+	 */
+	SR_CONF_LINK_STOP_REASON,
+
+	/**
+	 * A key on the device starts and stops acquisitions.
+	 * @arg type: boolean
+	 * @arg get: whether the key starts and stops acquisitions
+	 * @arg set: let the key start and stop acquisitions
+	 */
+	SR_CONF_KEY_START_STOP,
+
+	/**
+	 * The key on the device was pressed since the last get.
+	 * @arg type: boolean
+	 * @arg get: whether it was pressed; getting it clears it
+	 */
+	SR_CONF_KEY_PRESSED,
+
+	/**
+	 * Brightness of an indicator LED, in percent.
+	 * @arg type: uint64_t
+	 * @arg get: get the brightness
+	 * @arg set: set the brightness (0-100)
+	 */
+	SR_CONF_LED_BRIGHTNESS,
+
 	/* Update sr_key_info_config[] (hwdriver.c) upon changes! */
 
 	/*--- Special stuff -------------------------------------------------*/
