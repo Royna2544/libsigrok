@@ -639,6 +639,11 @@ string Device::connection_id() const
 	return valid_string(sr_dev_inst_connid_get(_structure));
 }
 
+const ConnectionState *Device::connection_state() const
+{
+	return ConnectionState::get(sr_dev_inst_connstate_get(_structure));
+}
+
 vector<shared_ptr<Channel>> Device::channels()
 {
 	vector<shared_ptr<Channel>> result;

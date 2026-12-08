@@ -939,6 +939,101 @@ SR_API const char *sr_dev_inst_connid_get(const struct sr_dev_inst *sdi)
 }
 
 /**
+ * Queries whether a device instance is still connected.
+ *
+ * Only USB device instances are checked. An open device is sent a standard
+ * GET_STATUS request, which fails once the device was disconnected, also
+ * when it was connected again since. A closed device is looked up by its
+ * bus and address, which change when the device is connected again. When
+ * the device is not found but a device is connected at its port (the
+ * connection ID), the state is SR_CONNSTATE_REPLACED.
+ *
+ * @param sdi Device instance to use. Must not be NULL.
+ *
+ * @return One of enum sr_connstate.
+ *
+ * @since 0.6.0
+ */
+SR_API int sr_dev_inst_connstate_get(const struct sr_dev_inst *sdi)
+{
+#ifdef HAVE_LIBUSB_1_0
+	struct drv_context *drvc;
+	struct sr_usb_dev_inst *usb;
+	struct libusb_device **devlist;
+	const char *connid;
+	char port_path[64];
+	uint8_t status[2];
+	gboolean handle_lost, present, at_port;
+	int ret, cnt, i;
+
+	if (!sdi || sdi->inst_type != SR_INST_USB || !sdi->conn ||
+			!sdi->driver || !sdi->driver->context)
+		return SR_CONNSTATE_UNKNOWN;
+
+	drvc = sdi->driver->context;
+	usb = sdi->conn;
+	connid = sr_dev_inst_connid_get(sdi);
+
+	handle_lost = FALSE;
+	if (usb->devhdl) {
+		ret = libusb_control_transfer(usb->devhdl,
+			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_STANDARD |
+			LIBUSB_RECIPIENT_DEVICE, LIBUSB_REQUEST_GET_STATUS,
+			0, 0, status, sizeof(status), 500);
+		if (ret == sizeof(status))
+			return SR_CONNSTATE_PRESENT;
+		if (ret == LIBUSB_ERROR_NO_DEVICE)
+			handle_lost = TRUE;
+		else
+			sr_dbg("GET_STATUS request failed: %s.",
+				libusb_error_name(ret));
+	}
+
+	cnt = libusb_get_device_list(drvc->sr_ctx->libusb_ctx, &devlist);
+	if (cnt < 0) {
+		sr_err("Failed to retrieve device list: %s.",
+		       libusb_error_name(cnt));
+		return SR_CONNSTATE_UNKNOWN;
+	}
+
+	/* Address 0xff: not known yet, e.g. after a firmware upload. */
+	present = FALSE;
+	if (!handle_lost && usb->address != 0xff) {
+		for (i = 0; i < cnt && !present; i++)
+			present = libusb_get_bus_number(devlist[i]) == usb->bus &&
+				libusb_get_device_address(devlist[i]) == usb->address;
+	}
+
+	at_port = FALSE;
+	if (!present && connid) {
+		for (i = 0; i < cnt && !at_port; i++) {
+			/* The port path contains the bus number. */
+			if (libusb_get_bus_number(devlist[i]) != usb->bus)
+				continue;
+			if (usb_get_port_path(devlist[i], port_path,
+					sizeof(port_path)) < 0)
+				continue;
+			at_port = !strcmp(port_path, connid);
+		}
+	}
+
+	libusb_free_device_list(devlist, 1);
+
+	if (present)
+		return SR_CONNSTATE_PRESENT;
+	if (at_port)
+		return (handle_lost || usb->address != 0xff) ?
+			SR_CONNSTATE_REPLACED : SR_CONNSTATE_PRESENT;
+
+	return SR_CONNSTATE_GONE;
+#else
+	(void)sdi;
+
+	return SR_CONNSTATE_UNKNOWN;
+#endif
+}
+
+/**
  * Queries a device instances' channel list.
  *
  * @param sdi Device instance to use. Must not be NULL.

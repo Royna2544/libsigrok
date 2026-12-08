@@ -101,6 +101,7 @@ class SR_API Capability;
 class SR_API InputFormat;
 class SR_API OutputFormat;
 class SR_API OutputFlag;
+class SR_API ConnectionState;
 class SR_API LogLevel;
 class SR_API ChannelGroup;
 class SR_API Trigger;
@@ -389,6 +390,8 @@ public:
 	std::string serial_number() const;
 	/** Connection ID for this device. */
 	std::string connection_id() const;
+	/** Whether this device is still connected (USB devices only). */
+	const ConnectionState *connection_state() const;
 	/** List of the channels available on this device. */
 	std::vector<std::shared_ptr<Channel> > channels();
 	/** Channel groups available on this device, indexed by name. */

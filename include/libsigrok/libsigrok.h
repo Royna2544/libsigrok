@@ -1305,6 +1305,22 @@ enum sr_dev_inst_status {
 	SR_ST_STOPPING,
 };
 
+/** Connection state of a device instance, see sr_dev_inst_connstate_get(). */
+enum sr_connstate {
+	/** The state is not known, e.g. because it is not a USB device. */
+	SR_CONNSTATE_UNKNOWN = 10000,
+	/** The device is connected. */
+	SR_CONNSTATE_PRESENT,
+	/** The device was disconnected and nothing is connected in its place. */
+	SR_CONNSTATE_GONE,
+	/**
+	 * The device was disconnected and a device is connected at its port
+	 * again. The device instance can't be used any more, a new scan
+	 * returns a new instance for the device.
+	 */
+	SR_CONNSTATE_REPLACED,
+};
+
 /** Device driver data. See also http://sigrok.org/wiki/Hardware_driver_API . */
 struct sr_dev_driver {
 	/* Driver-specific */
