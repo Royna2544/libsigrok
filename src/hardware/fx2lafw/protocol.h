@@ -120,6 +120,9 @@ struct dev_context {
 	int empty_transfer_count;
 	enum libusb_transfer_status last_error_status;
 	gboolean rearm_pending;
+	/* Restarting: transfers are collected in parked_transfers. */
+	gboolean rearm_draining;
+	GSList *parked_transfers;
 	unsigned int rearm_count;
 	uint64_t cycle_bytes;
 	unsigned int short_cycles;

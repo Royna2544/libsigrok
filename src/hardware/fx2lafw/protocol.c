@@ -452,6 +452,17 @@ static void resubmit_transfer(struct libusb_transfer *transfer)
 
 }
 
+/* Free the transfers collected for a restart (the last one ends the acquisition). */
+static void free_parked_transfers(struct dev_context *devc)
+{
+	GSList *parked;
+
+	parked = devc->parked_transfers;
+	devc->parked_transfers = NULL;
+	devc->rearm_draining = FALSE;
+	g_slist_free_full(parked, (GDestroyNotify)free_transfer);
+}
+
 static void mso_send_data_proc(struct sr_dev_inst *sdi,
 	uint8_t *data, size_t length, size_t sample_width)
 {
@@ -521,6 +532,35 @@ static void la_send_data_proc(struct sr_dev_inst *sdi,
 	sr_session_send(sdi, &packet);
 }
 
+/*
+ * Restart sampling after the device stopped sending data. The transfers
+ * still pending were submitted at different times while no data came, so
+ * their timeouts would expire one after another once sampling runs again.
+ * Each timeout cancels a transfer, which stops the endpoint for longer
+ * than the FX2 FIFO lasts. Collect all transfers first (cancelling them),
+ * rearm_acquisition() submits them again with a new timeout before it
+ * restarts sampling.
+ */
+static void start_rearm(const struct sr_dev_inst *sdi,
+		struct libusb_transfer *transfer)
+{
+	struct dev_context *devc;
+	unsigned int i;
+
+	devc = sdi->priv;
+	devc->empty_transfer_count = 0;
+	devc->rearm_draining = TRUE;
+	devc->parked_transfers = g_slist_prepend(NULL, transfer);
+
+	for (i = 0; i < devc->num_transfers; i++) {
+		if (devc->transfers[i] && devc->transfers[i] != transfer)
+			libusb_cancel_transfer(devc->transfers[i]);
+	}
+
+	if (devc->submitted_transfers == 1)
+		devc->rearm_pending = TRUE;
+}
+
 static void LIBUSB_CALL receive_transfer(struct libusb_transfer *transfer)
 {
 	struct sr_dev_inst *sdi;
@@ -544,6 +584,20 @@ static void LIBUSB_CALL receive_transfer(struct libusb_transfer *transfer)
 
 	sr_dbg("receive_transfer(): status %s received %d bytes.",
 		transfer_status_name(transfer->status), transfer->actual_length);
+
+	/*
+	 * Restarting: collect all transfers, sampling is stopped and they
+	 * hold no data. rearm_acquisition() submits them again.
+	 */
+	if (devc->rearm_draining &&
+			transfer->status != LIBUSB_TRANSFER_NO_DEVICE) {
+		devc->parked_transfers =
+			g_slist_prepend(devc->parked_transfers, transfer);
+		if ((int)g_slist_length(devc->parked_transfers) ==
+				devc->submitted_transfers)
+			devc->rearm_pending = TRUE;
+		return;
+	}
 
 	/* Save incoming transfer before reusing the transfer struct. */
 	unitsize = devc->sample_wide ? 2 : 1;
@@ -577,9 +631,7 @@ static void LIBUSB_CALL receive_transfer(struct libusb_transfer *transfer)
 			 */
 			if (!devc->trigger_fired && devc->stl &&
 					!packet_has_error) {
-				devc->empty_transfer_count = 0;
-				devc->rearm_pending = TRUE;
-				resubmit_transfer(transfer);
+				start_rearm(sdi, transfer);
 				return;
 			}
 			if (devc->last_error_status != LIBUSB_TRANSFER_COMPLETED)
@@ -805,6 +857,7 @@ static int create_soft_trigger(const struct sr_dev_inst *sdi)
 static void rearm_acquisition(const struct sr_dev_inst *sdi)
 {
 	struct dev_context *devc;
+	GSList *parked, *l;
 	char *rate;
 
 	devc = sdi->priv;
@@ -828,6 +881,7 @@ static void rearm_acquisition(const struct sr_dev_inst *sdi)
 		       devc->cycle_bytes, devc->short_cycles, rate);
 		g_free(rate);
 		fx2lafw_abort_acquisition(devc);
+		free_parked_transfers(devc);
 		return;
 	}
 	devc->cycle_bytes = 0;
@@ -835,7 +889,15 @@ static void rearm_acquisition(const struct sr_dev_inst *sdi)
 	soft_trigger_logic_free(devc->stl);
 	devc->stl = NULL;
 
-	if (create_soft_trigger(sdi) != SR_OK ||
+	/* Submit all transfers again, then restart sampling. */
+	parked = devc->parked_transfers;
+	devc->parked_transfers = NULL;
+	devc->rearm_draining = FALSE;
+	for (l = parked; l; l = l->next)
+		resubmit_transfer(l->data);
+	g_slist_free(parked);
+
+	if (devc->acq_aborted || create_soft_trigger(sdi) != SR_OK ||
 			command_start_acquisition(sdi) != SR_OK) {
 		sr_err("Acquisition ended: failed to restart sampling after "
 		       "the device stopped sending data.");
@@ -875,6 +937,10 @@ static int receive_data(int fd, int revents, void *cb_data)
 	if (devc->rearm_pending && !devc->acq_aborted)
 		rearm_acquisition(sdi);
 
+	/* Stopped while restarting: the collected transfers don't return. */
+	if (devc->acq_aborted && devc->parked_transfers)
+		free_parked_transfers(devc);
+
 	return TRUE;
 }
 
@@ -896,6 +962,8 @@ static int start_transfers(const struct sr_dev_inst *sdi)
 	devc->empty_transfer_count = 0;
 	devc->last_error_status = LIBUSB_TRANSFER_COMPLETED;
 	devc->rearm_pending = FALSE;
+	devc->rearm_draining = FALSE;
+	devc->parked_transfers = NULL;
 	devc->rearm_count = 0;
 	devc->cycle_bytes = 0;
 	devc->short_cycles = 0;
